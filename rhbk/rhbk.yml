@@ -132,6 +132,7 @@
         direct_access_grants_enabled: false
         service_accounts_enabled: false
         redirect_uris:
+          - "{{ oauth_route }}/oauth2callback/*"
           - "{{ oauth_route }}/oauth2/callback/*"
         web_origins:
           - "{{ console_url }}"
