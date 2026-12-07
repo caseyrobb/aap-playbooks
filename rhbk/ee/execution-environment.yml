@@ -3,8 +3,10 @@ version: 3
 dependencies:
   galaxy:
     collections:
-      - community.general
+      - middleware_automation.keycloak
       - community.hashi_vault
+  python:
+    - hvac
   system: bindep.txt
 
 images:

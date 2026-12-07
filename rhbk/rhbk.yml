@@ -24,9 +24,10 @@
 # a machine credential (the hashi_vault lookup reads it from the environment).
 - name: Configure RHBK realm, openshift client, GitHub IdP
   hosts: localhost
+  connection: local
   gather_facts: no
   collections:
-    - community.general
+    - middleware_automation.keycloak
     - community.hashi_vault
   vars:
     rhbk_url: https://sso.apps.ocp.redcomet.ca
@@ -39,18 +40,18 @@
     sso_last_name: Robb
     admin_group: ocp-cluster-admins
     vault_addr: https://vault.neozeon.ca
-    _vault_common: >-
-      url={{ vault_addr }}
-      token={{ lookup('ansible.builtin.env', 'VAULT_TOKEN') }}
     _admin: >-
       {{ lookup('community.hashi_vault.hashi_vault',
-      'chaos/data/ocp/rhbk-admin', _vault_common) }}
+        'secret=chaos/data/ocp/rhbk-admin token=' ~ lookup('ansible.builtin.env', 'VAULT_TOKEN')
+        ~ ' url=' ~ vault_addr ~ ' kv_version=2') }}
     _github: >-
       {{ lookup('community.hashi_vault.hashi_vault',
-      'chaos/data/ocp/rhbk-github', _vault_common) }}
+        'secret=chaos/data/ocp/rhbk-github token=' ~ lookup('ansible.builtin.env', 'VAULT_TOKEN')
+        ~ ' url=' ~ vault_addr ~ ' kv_version=2') }}
     _ocp_client: >-
       {{ lookup('community.hashi_vault.hashi_vault',
-      'chaos/data/ocp/rhbk-openshift-client', _vault_common) }}
+        'secret=chaos/data/ocp/rhbk-openshift-client token=' ~ lookup('ansible.builtin.env', 'VAULT_TOKEN')
+        ~ ' url=' ~ vault_addr ~ ' kv_version=2') }}
     kc_auth: &kc_auth
       auth_keycloak_url: "{{ rhbk_url }}"
       auth_realm: master
@@ -86,7 +87,7 @@
       no_log: true
 
     - name: Create realm '{{ realm }}'
-      community.general.keycloak_realm:
+      middleware_automation.keycloak.keycloak_realm:
         <<: *kc_auth
         id: "{{ realm }}"
         realm: "{{ realm }}"
@@ -97,14 +98,14 @@
         state: present
 
     - name: Create group '{{ admin_group }}'
-      community.general.keycloak_group:
+      middleware_automation.keycloak.keycloak_group:
         <<: *kc_auth
         realm: "{{ realm }}"
         name: "{{ admin_group }}"
         state: present
 
     - name: Create user '{{ sso_username }}' (broker-only, no password)
-      community.general.keycloak_user:
+      middleware_automation.keycloak.keycloak_user:
         <<: *kc_auth
         realm: "{{ realm }}"
         username: "{{ sso_username }}"
@@ -114,12 +115,12 @@
         first_name: "{{ sso_first_name }}"
         last_name: "{{ sso_last_name }}"
         groups:
-          - "{{ admin_group }}"
+          - name: "{{ admin_group }}"
         state: present
       no_log: true
 
     - name: Create OAuth client 'openshift' for the OCP OAuth server
-      community.general.keycloak_client:
+      middleware_automation.keycloak.keycloak_client:
         <<: *kc_auth
         realm: "{{ realm }}"
         client_id: openshift
@@ -148,7 +149,7 @@
       no_log: true
 
     - name: Configure GitHub as the social identity provider
-      community.general.keycloak_identity_provider:
+      middleware_automation.keycloak.keycloak_identity_provider:
         <<: *kc_auth
         realm: "{{ realm }}"
         alias: github
