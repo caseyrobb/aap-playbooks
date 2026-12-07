@@ -191,6 +191,43 @@
         state: present
       no_log: true
 
+    - name: Locate client 'openshift'
+      ansible.builtin.uri:
+        url: "{{ rhbk_url }}/admin/realms/{{ realm }}/clients?\
+clientId=openshift&exact=true"
+        headers:
+          Authorization: "Bearer {{ kc_login.json.access_token }}"
+        return_content: true
+      register: kc_client_q
+      changed_when: false
+
+    - name: Read client representation
+      ansible.builtin.uri:
+        url: "{{ rhbk_url }}/admin/realms/{{ realm }}/clients/\
+{{ kc_client_q.json[0].id }}"
+        headers:
+          Authorization: "Bearer {{ kc_login.json.access_token }}"
+        return_content: true
+      register: kc_client_rep
+      changed_when: false
+      no_log: true
+
+    - name: Align client secret with Vault
+      ansible.builtin.uri:
+        url: "{{ rhbk_url }}/admin/realms/{{ realm }}/clients/\
+{{ kc_client_q.json[0].id }}"
+        method: PUT
+        body_format: json
+        body: >-
+          {{ kc_client_rep.json |
+          combine({'secret': _ocp_client['client-secret']}) }}
+        headers:
+          Authorization: "Bearer {{ kc_login.json.access_token }}"
+        status_code: [204]
+      when: kc_client_rep.json.secret | default('') !=
+        _ocp_client['client-secret']
+      no_log: true
+
     - name: Configure GitHub as the social identity provider
       middleware_automation.keycloak.keycloak_identity_provider:
         <<: *kc_auth
