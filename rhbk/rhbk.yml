@@ -31,7 +31,7 @@
     - community.hashi_vault
   vars:
     rhbk_url: https://sso.apps.ocp.redcomet.ca
-    ocp_api: https://api.ocp.redcomet.ca:6443
+    oauth_route: https://oauth-openshift.apps.ocp.redcomet.ca
     console_url: https://console-openshift-console.apps.ocp.redcomet.ca
     realm: ocp
     sso_username: crobb
@@ -132,7 +132,7 @@
         direct_access_grants_enabled: false
         service_accounts_enabled: false
         redirect_uris:
-          - "{{ ocp_api }}/oauth2/callback/*"
+          - "{{ oauth_route }}/oauth2/callback/*"
         web_origins:
           - "{{ console_url }}"
         protocol_mappers:
