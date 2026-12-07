@@ -1,0 +1,179 @@
+---
+# One-time configuration of the Red Hat build of Keycloak (RHBK) instance
+# deployed by caseyrobb/cluster-gitops charts/platform/redhat-build-of-keycloak
+# (namespace redhat-build-of-keycloak, https://sso.apps.ocp.redcomet.ca).
+#
+# Creates (all idempotent, state=present):
+#   - realm 'ocp'
+#   - group 'ocp-cluster-admins'
+#   - user 'crobb' (no local password; GitHub is the only broker)
+#   - client 'openshift' for the OCP OAuth server (claim mapping,
+#     'groups' claim WITHOUT full paths -> OpenShift groups -> RBAC)
+#   - GitHub social identity provider (social login)
+#
+# Secrets are NEVER stored here: they are read from Vault at run time via
+# the community.hashi_vault lookup (KV v2, mount 'chaos'):
+#   chaos/data/ocp/rhbk-admin             {username, password}  (admin)
+#   chaos/data/ocp/rhbk-github            {client_id, client_secret}
+#   chaos/data/ocp/rhbk-openshift-client  {client-secret}
+#
+# Run (after the Keycloak CR reports Ready in ArgoCD):
+#   VAULT_TOKEN=<token-with-read-on-chaos/data/ocp> \
+#     ansible-playbook -i localhost, rhbk/rhbk.yml
+# On AAP: import this repo, build the EE from rhbk/ee, inject VAULT_TOKEN as
+# a machine credential (the hashi_vault lookup reads it from the environment).
+- name: Configure RHBK realm, openshift client, GitHub IdP
+  hosts: localhost
+  gather_facts: no
+  collections:
+    - community.general
+    - community.hashi_vault
+  vars:
+    rhbk_url: https://sso.apps.ocp.redcomet.ca
+    ocp_api: https://api.ocp.redcomet.ca:6443
+    console_url: https://console-openshift-console.apps.ocp.redcomet.ca
+    realm: ocp
+    sso_username: crobb
+    sso_email: caseyrobb@pm.me
+    sso_first_name: Casey
+    sso_last_name: Robb
+    admin_group: ocp-cluster-admins
+    vault_addr: https://vault.neozeon.ca
+    _vault_common: >-
+      url={{ vault_addr }}
+      token={{ lookup('ansible.builtin.env', 'VAULT_TOKEN') }}
+    _admin: >-
+      {{ lookup('community.hashi_vault.hashi_vault',
+      'chaos/data/ocp/rhbk-admin', _vault_common) }}
+    _github: >-
+      {{ lookup('community.hashi_vault.hashi_vault',
+      'chaos/data/ocp/rhbk-github', _vault_common) }}
+    _ocp_client: >-
+      {{ lookup('community.hashi_vault.hashi_vault',
+      'chaos/data/ocp/rhbk-openshift-client', _vault_common) }}
+    kc_auth: &kc_auth
+      auth_keycloak_url: "{{ rhbk_url }}"
+      auth_realm: master
+      auth_username: "{{ _admin.username }}"
+      auth_password: "{{ _admin.password }}"
+  tasks:
+    - name: Wait for the Keycloak master realm (up to ~5 min)
+      ansible.builtin.uri:
+        url: "{{ rhbk_url }}/realms/master"
+        status_code: 200
+      register: kc_up
+      until: kc_up.status == 200
+      retries: 60
+      delay: 5
+
+    # The operator writes the Route shortly after the pod is Ready; the
+    # master realm answers on the route before the admin user exists.
+    - name: Wait for admin login to work (bootstrapAdmin applied)
+      ansible.builtin.uri:
+        url: "{{ rhbk_url }}/realms/master/protocol/openid-connect/token"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          grant_type: password
+          client_id: admin-cli
+          username: "{{ _admin.username }}"
+          password: "{{ _admin.password }}"
+        status_code: 200
+      register: kc_login
+      until: kc_login.status == 200
+      retries: 30
+      delay: 10
+      no_log: true
+
+    - name: Create realm '{{ realm }}'
+      community.general.keycloak_realm:
+        <<: *kc_auth
+        id: "{{ realm }}"
+        realm: "{{ realm }}"
+        enabled: true
+        display_name: OCP SSO (RHBK)
+        registration_allowed: false
+        remember_me: false
+        state: present
+
+    - name: Create group '{{ admin_group }}'
+      community.general.keycloak_group:
+        <<: *kc_auth
+        realm: "{{ realm }}"
+        name: "{{ admin_group }}"
+        state: present
+
+    - name: Create user '{{ sso_username }}' (broker-only, no password)
+      community.general.keycloak_user:
+        <<: *kc_auth
+        realm: "{{ realm }}"
+        username: "{{ sso_username }}"
+        email: "{{ sso_email }}"
+        email_verified: true
+        enabled: true
+        first_name: "{{ sso_first_name }}"
+        last_name: "{{ sso_last_name }}"
+        groups:
+          - "{{ admin_group }}"
+        state: present
+      no_log: true
+
+    - name: Create OAuth client 'openshift' for the OCP OAuth server
+      community.general.keycloak_client:
+        <<: *kc_auth
+        realm: "{{ realm }}"
+        client_id: openshift
+        name: OpenShift
+        enabled: true
+        protocol: openid-connect
+        public_client: false
+        standard_flow_enabled: true
+        direct_access_grants_enabled: false
+        service_accounts_enabled: false
+        redirect_uris:
+          - "{{ ocp_api }}/oauth2/callback/*"
+        web_origins:
+          - "{{ console_url }}"
+        protocol_mappers:
+          - name: ocp-groups-claim
+            protocol: openid-connect
+            protocolMapper: oidc-group-membership-mapper
+            config:
+              claim.name: groups
+              full.path: "false"
+              id.token.claim: "true"
+              access.token.claim: "true"
+              userinfo.token.claim: "true"
+        state: present
+      no_log: true
+
+    - name: Configure GitHub as the social identity provider
+      community.general.keycloak_identity_provider:
+        <<: *kc_auth
+        realm: "{{ realm }}"
+        alias: github
+        provider_id: github
+        enabled: true
+        config:
+          client.id: "{{ _github.client_id }}"
+          client.secret: "{{ _github.client_secret }}"
+          syncMode: forced
+        state: present
+      no_log: true
+
+    - name: Verify realm discovery endpoint is published
+      ansible.builtin.uri:
+        url: "{{ rhbk_url }}/realms/{{ realm }}/\
+          .well-known/openid-configuration"
+        status_code: 200
+      register: kc_discovery
+
+    - name: Summary
+      ansible.builtin.debug:
+        msg:
+          - >-
+            realm {{ realm }}: authorization_endpoint =
+            {{ kc_discovery.json.authorization_endpoint }}
+          - >-
+            login: console -> 'Log in with GitHub'
+            (user {{ sso_username }} in {{ admin_group }} -> cluster-admin)
