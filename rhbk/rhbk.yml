@@ -39,19 +39,24 @@
     sso_first_name: Casey
     sso_last_name: Robb
     admin_group: ocp-cluster-admins
+    github_login: caseyrobb
+    github_user_id: "887766"
     vault_addr: https://vault.neozeon.ca
     _admin: >-
       {{ lookup('community.hashi_vault.hashi_vault',
-        'secret=chaos/data/ocp/rhbk-admin token=' ~ lookup('ansible.builtin.env', 'VAULT_TOKEN')
-        ~ ' url=' ~ vault_addr ~ ' kv_version=2') }}
+        'secret=chaos/data/ocp/rhbk-admin token=' ~
+        lookup('ansible.builtin.env', 'VAULT_TOKEN') ~
+        ' url=' ~ vault_addr ~ ' kv_version=2') }}
     _github: >-
       {{ lookup('community.hashi_vault.hashi_vault',
-        'secret=chaos/data/ocp/rhbk-github token=' ~ lookup('ansible.builtin.env', 'VAULT_TOKEN')
-        ~ ' url=' ~ vault_addr ~ ' kv_version=2') }}
+        'secret=chaos/data/ocp/rhbk-github token=' ~
+        lookup('ansible.builtin.env', 'VAULT_TOKEN') ~
+        ' url=' ~ vault_addr ~ ' kv_version=2') }}
     _ocp_client: >-
       {{ lookup('community.hashi_vault.hashi_vault',
-        'secret=chaos/data/ocp/rhbk-openshift-client token=' ~ lookup('ansible.builtin.env', 'VAULT_TOKEN')
-        ~ ' url=' ~ vault_addr ~ ' kv_version=2') }}
+        'secret=chaos/data/ocp/rhbk-openshift-client token=' ~
+        lookup('ansible.builtin.env', 'VAULT_TOKEN') ~
+        ' url=' ~ vault_addr ~ ' kv_version=2') }}
     kc_auth: &kc_auth
       auth_keycloak_url: "{{ rhbk_url }}"
       auth_realm: master
@@ -118,6 +123,43 @@
           - name: "{{ admin_group }}"
         state: present
       no_log: true
+
+    - name: Resolve user id for '{{ sso_username }}'
+      ansible.builtin.uri:
+        url: "{{ rhbk_url }}/admin/realms/{{ realm }}/users?username=\
+          {{ sso_username }}&exact=true"
+        headers:
+          Authorization: "Bearer {{ kc_login.json.access_token }}"
+        return_content: true
+      register: kc_user_search
+      changed_when: false
+
+    - name: Check GitHub link on '{{ sso_username }}'
+      ansible.builtin.uri:
+        url: "{{ rhbk_url }}/admin/realms/{{ realm }}/users/\
+{{ kc_user_search.json[0].id }}/federated-identity"
+        headers:
+          Authorization: "Bearer {{ kc_login.json.access_token }}"
+        return_content: true
+      register: kc_link
+      changed_when: false
+
+    - name: Link GitHub identity to '{{ sso_username }}'
+      ansible.builtin.uri:
+        url: "{{ rhbk_url }}/admin/realms/{{ realm }}/users/\
+{{ kc_user_search.json[0].id }}/federated-identity/github"
+        method: POST
+        body_format: json
+        body:
+          identityProvider: github
+          userId: "{{ github_user_id }}"
+          userName: "{{ github_login }}"
+        headers:
+          Authorization: "Bearer {{ kc_login.json.access_token }}"
+        status_code: [204]
+      when: >-
+        'github' not in
+        (kc_link.json | map(attribute='identityProvider') | list)
 
     - name: Create OAuth client 'openshift' for the OCP OAuth server
       middleware_automation.keycloak.keycloak_client:
